@@ -1,0 +1,19 @@
+{
+  "name": "bitiful-s4-manager",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --ip 127.0.0.1 --port 8080",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.800.0",
+    "@aws-sdk/s3-presigned-post": "^3.1194.0",
+    "@aws-sdk/s3-request-presigner": "^3.800.0",
+    "@xmldom/xmldom": "^0.9.12"
+  },
+  "devDependencies": {
+    "wrangler": "^4.10.0"
+  }
+}
