@@ -66,6 +66,37 @@ function validCoreixParams(params) {
     Object.entries(params).every(([name, value]) => /^[a-zA-Z0-9_-]{1,80}$/.test(name) && !/^x-amz-/i.test(name) && !/^x-bitiful-/i.test(name) && typeof value === "string" && value.length <= 2048);
 }
 
+function signedExtensionParams(input = {}) {
+  const params = {};
+  if (input.maxRequests !== undefined && input.maxRequests !== null && input.maxRequests !== "") {
+    const value = Number(input.maxRequests);
+    if (!Number.isSafeInteger(value) || value <= 0) throw new Error("最大请求次数必须是正整数");
+    params["x-bitiful-max-requests"] = String(value);
+  }
+  if (input.limitRate !== undefined && input.limitRate !== null && input.limitRate !== "") {
+    const value = Number(input.limitRate);
+    if (!Number.isSafeInteger(value) || value < 1024) throw new Error("单连接限速不能低于 1024 字节/秒");
+    params["x-amz-limit-rate"] = String(value);
+  }
+  if (input.noWait !== undefined && input.noWait !== null && input.noWait !== "") {
+    const value = Number(input.noWait);
+    if (!Number.isSafeInteger(value) || value < 0 || value > 10) throw new Error("同步传输等待时间必须是 0 到 10 秒");
+    params["no-wait"] = String(value);
+  }
+  const responseParams = {
+    responseContentType: "response-content-type",
+    responseContentDisposition: "response-content-disposition",
+    responseCacheControl: "response-cache-control",
+    responseContentEncoding: "response-content-encoding",
+    responseContentLanguage: "response-content-language",
+    responseExpires: "response-expires",
+  };
+  for (const [field, name] of Object.entries(responseParams)) {
+    if (typeof input[field] === "string" && input[field].length > 0 && input[field].length <= 2048) params[name] = input[field];
+  }
+  return params;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -107,34 +138,51 @@ export default {
         return json({ ok: true, key });
       }
       if (request.method === "POST" && url.pathname === "/api/upload-url") {
-        const { bucket, key, contentType } = await request.json();
+        const { bucket, key, contentType, maxRequests } = await request.json();
         if (!bucket || !validKey(key)) return json({ error: "桶名或对象路径无效" }, 400);
-        const uploadUrl = await getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: contentType || "application/octet-stream" }), { expiresIn: 600 });
+        const command = new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: contentType || "application/octet-stream" });
+        const extras = signedExtensionParams({ maxRequests });
+        if (Object.keys(extras).length) command.middlewareStack.add(
+          (next) => (args) => { Object.assign(args.request.query, extras); return next(args); },
+          { step: "build", name: "bitifulSignedExtensions" },
+        );
+        const uploadUrl = await getSignedUrl(s3, command, { expiresIn: 600 });
         return json({ uploadUrl, key, contentType: contentType || "application/octet-stream" });
       }
       if (request.method === "POST" && url.pathname === "/api/post-upload") {
-        const { bucket, key, contentType, fileName } = await request.json();
+        const { bucket, key, contentType, fileName, maxRequests } = await request.json();
         if (!bucket || !validKey(key)) return json({ error: "桶名或对象路径无效" }, 400);
         const type = contentType || "application/octet-stream";
+        const fields = { "Content-Type": type };
+        const conditions = [["content-length-range", 0, 5 * 1024 * 1024 * 1024], ["eq", "$Content-Type", type]];
+        if (maxRequests !== undefined && maxRequests !== null && maxRequests !== "") {
+          const value = Number(maxRequests);
+          if (!Number.isSafeInteger(value) || value <= 0) return json({ error: "最大请求次数必须是正整数" }, 400);
+          fields["x-bitiful-max-requests"] = String(value);
+          conditions.push(["eq", "x-bitiful-max-requests", String(value)]);
+        }
         const post = await createPresignedPost(s3, {
           Bucket: bucket,
           Key: key,
           Expires: 600,
-          Fields: { "Content-Type": type },
-          Conditions: [["content-length-range", 0, 5 * 1024 * 1024 * 1024], ["eq", "$Content-Type", type]],
+          Fields: fields,
+          Conditions: conditions,
         });
         return json({ ...post, key, fileName: fileName || key.split("/").pop() });
       }
       if (request.method === "POST" && url.pathname === "/api/download-url") {
-        const { bucket, key } = await request.json();
+        const input = await request.json();
+        const { bucket, key } = input;
         if (!bucket || !validKey(key)) return json({ error: "桶名或对象路径无效" }, 400);
-        const downloadUrl = await signedGet(s3, bucket, key);
+        const downloadUrl = await signedGet(s3, bucket, key, signedExtensionParams(input));
         return json({ downloadUrl });
       }
       if (request.method === "POST" && url.pathname === "/api/download-urls") {
-        const { bucket, keys } = await request.json();
+        const input = await request.json();
+        const { bucket, keys } = input;
         if (!bucket || !Array.isArray(keys) || keys.length > 100 || keys.some((key) => !validKey(key))) return json({ error: "桶名、对象路径或数量无效（每次最多 100 个）" }, 400);
-        const urls = await Promise.all(keys.map(async (key) => [key, await signedGet(s3, bucket, key)]));
+        const params = signedExtensionParams(input);
+        const urls = await Promise.all(keys.map(async (key) => [key, await signedGet(s3, bucket, key, params)]));
         return json({ urls: Object.fromEntries(urls) });
       }
       if (request.method === "POST" && url.pathname === "/api/media-url") {
@@ -181,6 +229,22 @@ export default {
         if (!bucket || !validKey(key)) return json({ error: "桶名或对象路径无效" }, 400);
         await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
         return json({ ok: true });
+      }
+      if (request.method === "POST" && url.pathname === "/api/move") {
+        const { bucket, source, destination } = await request.json();
+        if (!bucket || !validKey(source) || !validKey(destination)) return json({ error: "桶名、源路径或目标路径无效" }, 400);
+        if (source.endsWith("/") || destination.endsWith("/")) return json({ error: "移动操作只支持对象，不支持目录对象" }, 400);
+        if (source === destination) return json({ error: "源路径和目标路径不能相同" }, 400);
+        if (destination === source || destination.startsWith(`${source}/`) || source.startsWith(`${destination}/`) && destination !== source) {
+          return json({ error: "源路径和目标路径不能相互包含或相同" }, 400);
+        }
+        const encodedSource = source.split("/").map((part) => encodeURIComponent(part)).join("/");
+        await s3.send(new S3SDK.CopyObjectCommand({
+          Bucket: bucket,
+          Key: destination,
+          CopySource: `${bucket}/${encodedSource}?move=true`,
+        }));
+        return json({ ok: true, source, destination });
       }
       if (request.method === "POST" && url.pathname === "/api/folder") {
         const { bucket, key } = await request.json();
