@@ -185,6 +185,30 @@ export default {
         const urls = await Promise.all(keys.map(async (key) => [key, await signedGet(s3, bucket, key, params)]));
         return json({ urls: Object.fromEntries(urls) });
       }
+      if (request.method === "GET" && url.pathname === "/api/live-photo-content") {
+        const bucket = url.searchParams.get("bucket");
+        const key = url.searchParams.get("key");
+        if (!bucket || !validKey(key)) return json({ error: "桶名或对象路径无效" }, 400);
+        const result = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+        if (!result.Body) return json({ error: "实况照片内容为空" }, 404);
+        if (result.ContentLength > 200 * 1024 * 1024) {
+          if (typeof result.Body.cancel === "function") await result.Body.cancel();
+          return json({ error: "实况照片超过浏览器端解析的 200 MB 上限" }, 413);
+        }
+        // Fetching the signed S4 URL directly from the browser would require
+        // bucket CORS configuration. Stream the original through this Worker
+        // instead, so the browser SDK can parse it without changing the bucket.
+        const body = typeof result.Body.transformToWebStream === "function"
+          ? result.Body.transformToWebStream()
+          : result.Body;
+        const headers = new Headers({
+          "content-type": "application/octet-stream",
+          "cache-control": "private, no-store",
+          "x-content-type-options": "nosniff",
+        });
+        if (Number.isSafeInteger(result.ContentLength)) headers.set("content-length", String(result.ContentLength));
+        return new Response(body, { headers });
+      }
       if (request.method === "POST" && url.pathname === "/api/media-url") {
         const { bucket, key, params } = await request.json();
         if (!bucket || !validKey(key) || !validCoreixParams(params)) return json({ error: "桶名、对象路径或 CoreIX 参数无效" }, 400);

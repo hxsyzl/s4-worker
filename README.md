@@ -15,16 +15,30 @@
 - 上传和下载签名有效期为 10 分钟
 - “高级 S3 API 操作台”调用 SDK 支持的 S4 桶、对象、标签、ACL、生命周期、版本、对象锁、Select 和分段上传操作；部分操作在缤纷云标记为预览或部分支持
 - 普通预签名 PUT 和 S3 HTML 表单 PostObject 上传
-- CoreIX 参数化图片/媒体链接、媒体信息查询、图片缩略图和 Live Photo/Motion Photo 预览
+- CoreIX 参数化图片/媒体链接、媒体信息查询和图片缩略图
+- 浏览器端 SDK 识别并播放 `.corelive`、`.livp` 和 JPEG Motion Photo，无需 CoreIX 实况转码
 - GIF、动态 WebP、APNG、AVIF 在图库中通过浏览器原生方式显示
 
 S4 子账户不能通过 S3 API 创建或删除桶，需在[缤纷云控制台](https://console.bitiful.com/buckets)操作。高级操作台按缤纷云支持清单暴露 S3 命令，但 AccessKey 权限、预览功能状态和部分支持限制仍由 S4 服务端决定。`GetObject` 的流式响应不会塞进 JSON 结果；操作台会显示其余元数据，并将响应体标为可用。
 
 ## CoreIX 与动态照片
 
-预览窗可输入 CoreIX URL 参数（例如 `w=1200&fmt=webp` 或 `q=80`），Worker 会在生成私有对象签名时一并签入这些参数。`fmt=info` 用于识别媒体元数据。CoreIX 实况照片可用 `fmt=mp4` 提取 H.264/AAC 视频，在网页 `<video>` 播放；普通图片参数会处理其实况静图。
+预览窗仍可输入 CoreIX URL 参数（例如 `w=1200&fmt=webp` 或 `q=80`），Worker 会在生成私有对象签名时一并签入这些参数。`fmt=info` 仍可用于普通媒体元数据查询。
 
-Live Photo 没有统一的手机格式。苹果原生照片由 HEIC 和 MOV 两个文件组成，缤纷云 `.corelive` 是把两者打包为一个对象的格式；Android 厂商通常把视频嵌入静图。CoreIX 文档列出的可读取来源包括 Apple、OPPO、vivo 和 iQOO，其他品牌可能只作为格式转换目标。请在图库上传 CoreIX 可读取的单对象源文件（例如 `.corelive`）；本网页不负责把 Apple 两个独立文件打包。格式支持以[缤纷云 Live Photo 文档](https://docs.bitiful.com/coreix/live-photo)为准。
+### 浏览器端实况播放
+
+实况识别和播放使用固定版本 [`@thun888/live-photo` 2.0.0](https://github.com/thun888/LivePhoto)，不再调用 CoreIX `fmt=info` 判断实况，也不再依赖 `fmt=mp4` 输出播放文件：
+
+- `.corelive` / `.livp`：按 Apple ZIP 容器拆出 HEIC 静图和 MOV 视频；HEIC 在浏览器中解码为 JPEG。
+- JPEG Motion Photo：识别旧版 `MicroVideoOffset`、新版 `MotionPhoto` XMP，并提供 MP4 `ftyp` 回退检测。
+- `.corelive` / `.livp` 打开预览时自动识别；JPEG 打开后点“识别 / 播放实况”开始本地检测。
+- 为避免图库为每个缩略图下载完整原文件，`.corelive` 图库缩略图仍使用 CoreIX `fmt=jpg`；这不影响本地实况播放。
+
+原文件经 `GET /api/live-photo-content` 由 Worker 从 S4 同源流式转发，不要求桶配置浏览器 CORS，也不会把 S4 凭据交给 SDK。浏览器需下载完整原文件，单个对象上限为 200 MB；关闭预览会取消在途下载并回收 Object URL。
+
+SDK 负责拆分和静图解码，**不负责视频转码**。iPhone 实况通常包含 HEVC MOV：Safari 等支持 HEVC 的浏览器可直接播放，Chrome/Android 可能只能显示静图。需要全平台播放时，应预先生成 H.264 MP4 播放副本，或另外部署 FFmpeg 等转码服务。
+
+SDK 的 ESM、HEIC 解码器和样式已从 npm 固定版本复制到 `public/vendor/live-photo/`，运行时不依赖第三方 CDN。更新依赖后执行 `npm run vendor:live-photo` 重新生成；许可与源码地址见该目录的 `NOTICE.md` 和 `LICENSE*` 文件。
 
 ## 本地运行
 

@@ -5,12 +5,15 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --ip 127.0.0.1 --port 8080",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "vendor:live-photo": "node scripts/vendor-live-photo.mjs",
+    "check": "node --check src/worker.js && node --check public/live-photo.js && node --check public/vendor/live-photo/index.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.800.0",
     "@aws-sdk/s3-presigned-post": "^3.1194.0",
     "@aws-sdk/s3-request-presigner": "^3.800.0",
+    "@thun888/live-photo": "2.0.0",
     "@xmldom/xmldom": "^0.9.12"
   },
   "devDependencies": {
